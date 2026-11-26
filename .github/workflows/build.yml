@@ -1,0 +1,78 @@
+name: Zwegram APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+      TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+    steps:
+      - name: Zwegram fayllarini olish
+        uses: actions/checkout@v4
+
+      - name: Zwegram ZIP'ini ochish
+        run: |
+          Z=$(ls Zwegram_Cloud_Build*.zip | head -1)
+          echo "ZIP: $Z"
+          mkdir -p zw && unzip -o "$Z" -d zw
+          ls zw
+
+      - name: Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK/NDK
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Rasmiy Telegram manba kodini yuklash
+        run: |
+          git clone --depth 1 https://github.com/DrKLO/Telegram.git telegram-src
+          cd telegram-src
+          [ -f .gitmodules ] && git submodule update --init --depth 1 || true
+
+      - name: Zwegram'ga aylantirish
+        run: |
+          pip install pillow
+          python3 zw/scripts/patch_zwegram.py telegram-src zw/branding
+
+      - name: Funksiyalar qo'shish
+        run: python3 zw/scripts/patch_features.py telegram-src zw/overlay
+
+      - name: APK yig'ish
+        run: |
+          cd telegram-src
+          chmod +x gradlew
+          run() { ./gradlew --no-daemon :TMessagesProj_App:assembleAfatDebug --stacktrace 2>&1 | tee -a ../build.log; return "${PIPESTATUS[0]}"; }
+          if run; then
+            echo "Funksiyalar: QO'SHILGAN" > ../status.txt
+          else
+            echo "Funksiyalar bilan build yiqildi -> funksiyasiz qayta urinish" | tee ../status.txt
+            python3 ../zw/scripts/revert_features.py .
+            run
+            echo "Funksiyalar: O'CHIRILGAN (build.log'ga qarang)" >> ../status.txt
+          fi
+
+      - name: APK ni yuklash
+        uses: actions/upload-artifact@v4
+        with:
+          name: Zwegram-APK
+          path: telegram-src/TMessagesProj_App/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+
+      - name: Holat va log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: |
+            build.log
+            status.txt
